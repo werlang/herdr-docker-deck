@@ -79,3 +79,7 @@ docker run --rm -v "$PWD":/w -w /w node:22-alpine node --test test/*.test.js
 - `test/mod-safety.test.js` guards the failure mode `herdr-app check` cannot see: a chained element method that does not exist in `gpui-kit.d.ts` loads fine and crashes the frame at render time. It fails (rather than skipping) when the generated `gpui-kit.d.ts` is absent, so run `herdr-app check` first.
 - `herdr-app check` regenerates `gpui-kit.d.ts` and `jsconfig.json` inside the mod folder; both are gitignored and excluded by `sync.sh`.
 - Verified headlessly on Linux: `Xvfb :99` + `HERDR_APP_HOME=<throwaway dir> herdr-app`, then `herdr-app shot` / `herdr-app status` (its `errors` array reports mod runtime errors).
+
+## License
+
+MIT © 2026 [Pablo Werlang](https://github.com/werlang). See [`LICENSE`](LICENSE).
