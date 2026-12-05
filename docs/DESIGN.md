@@ -179,6 +179,8 @@ When a container row is selected for the drawer or opened in an Inspector Tab:
 | Container Logs (`DM-80`) | `["docker", "logs", "-f", "--tail", String(tail), containerId]` | `terminal.open` |
 | Container Shell (`DM-81`) | `["docker", "exec", "-it", containerId, "sh", "-c", "command -v bash >/dev/null 2>&1 && exec bash || exec sh"]` | `terminal.open` |
 
+**Right-hand tab group (`DM-82`)**: every visible terminal action goes through `openActionTerminal(request, isAlt)`. It calls `rightGroupHasFocus({ layout, focused })` from `docker-logic.js`: when the focused layout block is a terminal inside `file-editor`'s `right-tab-group` → `right-group-terminals` stack (and the grouped host block is visible), the request is appended to `shared("tabs.rightGroupRequests")` instead of `terminal.open`. `file-editor` consumes that queue, creates the backing tab with `focus: false`, and displays it in the group, so the shown main tab does not change. Clicking a Docker panel button focuses the mod's own handle without changing Herdr's focused pane/terminal, which is why `focused()` still describes the group the person was using. Hidden groups/stacks, a missing `file-editor` group host, or a focused model pane keep the main-strip path.
+
 **Peekable background actions (`DM-16`)**: actions marked *Hidden terminal* start with `hc run --bg --json --no-parent` (no `herdr.space`/`herdr.tab` labels, so they stay out of the tab strip), are followed with `hc wait --json`, and their final screen is read with `hc read`. Progress is posted with `notify()` so the active toast mod (`toast-edited`) renders it: title = action label, body = background hint, spinner icon chosen from the popover luminance, and `action: terminal.peek` so the toast modal's **Run action** button peeks the terminal. The progress notification is closed on completion. Finished terminals are removed after a 60 s grace period unless the user kept them as tabs. If the terminal cannot be created, the action falls back to `exec`.
 
 ### 4.6 Images, Volumes, Networks & Hygiene Commands
@@ -248,3 +250,7 @@ Test suites in `test/docker-logic.test.js`:
    - rejects shell metacharacters, path traversal, or empty names before any CLI call (`DM-87`).
 6. **File Classification (`classifyDockerFile`)**:
    - recognizes `compose.yaml`, `compose.dev.yaml`, `docker-compose.yml`, `Dockerfile`, `Dockerfile.dev`, `app.Dockerfile`, `Containerfile`, and rejects unrelated YAML files.
+7. **Right-group placement (`rightGroupHasFocus`) (`DM-82`)**:
+   - a focused terminal block listed in `right-group-terminals` routes new terminals to the group;
+   - a model pane, a terminal outside the stack, or `null` focus keeps the main-strip path;
+   - hidden groups/stacks and a missing grouped `file-editor` host return false.

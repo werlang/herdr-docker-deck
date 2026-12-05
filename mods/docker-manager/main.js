@@ -23,6 +23,7 @@ import {
   layout,
   theme,
   shared,
+  setShared,
   notify,
   closeOverlay,
   run,
@@ -63,6 +64,7 @@ import {
   getContainerMenuItems,
   buildConfirmationSpec,
   findExistingActionTerminal,
+  rightGroupHasFocus,
   resolveDockerMenuPosition,
   groupDiscoveredComposeFiles,
   parseComposeFileFromEnv,
@@ -181,6 +183,15 @@ export default class DockerManager extends View {
       .then((text) => {
         this.newPaneInstalled = typeof text === "string";
         if (this.newPaneInstalled) cx.notify();
+      })
+      .catch(() => {});
+    // The right-hand tab group is hosted by file-editor; without it the
+    // `tabs.rightGroupRequests` contract has no consumer, so keep terminals in
+    // the main strip instead of parking them on a request nobody reads.
+    this.fileEditorInstalled = false;
+    readTextFile(`${appHome()}/mods/file-editor/mod.json`)
+      .then((text) => {
+        this.fileEditorInstalled = typeof text === "string";
       })
       .catch(() => {});
     this.actionSeq = 0;
@@ -505,7 +516,7 @@ export default class DockerManager extends View {
         tag,
       });
       this.dockerfileDialog = null;
-      run("terminal.open", {
+      this.openActionTerminal({
         name: `build: ${tag}`,
         folder: dialog.folder,
         argv: ["docker", ...buildArgv],
@@ -607,7 +618,7 @@ export default class DockerManager extends View {
           } else {
             this.busyTargets.delete(targetKey);
             cx.notify();
-            run("terminal.open", {
+            this.openActionTerminal({
               name: `run: ${containerName}`,
               folder: dialog.folder,
               argv: ["docker", ...runArgv],
@@ -715,7 +726,7 @@ export default class DockerManager extends View {
         } else {
           this.busyTargets.delete(targetKey);
           cx.notify();
-          run("terminal.open", {
+          this.openActionTerminal({
             name: `run: ${containerName}`,
             folder,
             argv: ["docker", ...runArgv],
@@ -2000,7 +2011,7 @@ export default class DockerManager extends View {
           props: { inspect: { kind: "image", id, name } },
         });
       } else if (actionId === "pull-image") {
-        run("terminal.open", {
+        this.openActionTerminal({
           name: `pull: ${name}`,
           argv: ["docker", "pull", name],
         });
@@ -2027,7 +2038,7 @@ export default class DockerManager extends View {
           props: { inspect: { kind: "volume", name: vname } },
         });
       } else if (actionId === "browse-volume") {
-        run("terminal.open", {
+        this.openActionTerminal({
           name: `browse: ${vname}`,
           argv: buildVolumeBrowseArgs(vname),
         });
@@ -2146,7 +2157,7 @@ export default class DockerManager extends View {
       const detached = this.imgRunDetached;
 
       this.imageDialog = null;
-      run("terminal.open", {
+      this.openActionTerminal({
         name: `run: ${name || img.name}`,
         folder: focused()?.cwd || spaces().find((candidate) => candidate.active)?.folder,
         argv: [
@@ -2219,7 +2230,7 @@ export default class DockerManager extends View {
       const archiveName = this.volArchiveNameInput.value().trim() || dialog.defaultArchive;
       this.volumeDialog = null;
       const argv = ["docker", ...buildVolumeBackupArgs(vol.name, destDir, archiveName)];
-      run("terminal.open", {
+      this.openActionTerminal({
         name: `backup: ${vol.name}`,
         folder: focused()?.cwd || spaces().find((candidate) => candidate.active)?.folder,
         argv,
@@ -2251,7 +2262,7 @@ export default class DockerManager extends View {
       }
       this.volumeDialog = null;
       const argv = ["docker", ...buildVolumeRestoreArgs(vol.name, srcDir, archiveName)];
-      run("terminal.open", {
+      this.openActionTerminal({
         name: `restore: ${vol.name}`,
         folder: focused()?.cwd || spaces().find((candidate) => candidate.active)?.folder,
         argv,
@@ -2714,6 +2725,43 @@ export default class DockerManager extends View {
     this.loadInspectData(id, cx, kind);
   }
 
+  /**
+   * Opens a Docker action terminal where the person is working.
+   *
+   * The main strip is the default (DM-82: a tab in the active space, or a split
+   * down with Alt). When `file-editor`'s right-hand group holds the keyboard,
+   * the terminal is queued through its `tabs.rightGroupRequests` contract
+   * instead, so Logs/Shell/Run land in that group and the shown main tab stays
+   * put. Clicking a Docker panel button focuses the mod's own handle, not a
+   * model pane, so `focused()` still reports the group's terminal.
+   *
+   * @param {{ name: string, folder?: string | null, argv?: string[] }} request
+   * @param {boolean} [isAlt=false] split down in the main strip; ignored for the
+   *   right group, which shows a terminal stack rather than splits.
+   */
+  openActionTerminal(request, isAlt = false) {
+    if (this.fileEditorInstalled && rightGroupHasFocus({ layout: layout(), focused: focused() })) {
+      const space = spaces().find((candidate) => candidate.active);
+      const pending = shared("tabs.rightGroupRequests") ?? [];
+      setShared("tabs.rightGroupRequests", [
+        ...pending,
+        {
+          name: request.name,
+          ...(request.folder ? { folder: request.folder } : {}),
+          ...(request.argv ? { argv: request.argv } : {}),
+          ...(space ? { space: space.id } : {}),
+        },
+      ]);
+      return;
+    }
+    run("terminal.open", {
+      name: request.name,
+      ...(request.folder ? { folder: request.folder } : {}),
+      ...(request.argv ? { argv: request.argv } : {}),
+      place: isAlt ? "down" : "tab",
+    });
+  }
+
   /** Logs terminal opening with focus reuse and split-down support (DM-80, DM-82) */
   openLogs(target, isAlt = false) {
     const activeSpace = spaces().find((s) => s.active);
@@ -2747,12 +2795,7 @@ export default class DockerManager extends View {
     }
 
     const folder = projTarget?.workingDir || target.workingDirs?.[0] || activeSpace?.folder || "/";
-    run("terminal.open", {
-      name: termName,
-      folder,
-      place: isAlt ? "down" : "tab",
-      argv,
-    });
+    this.openActionTerminal({ name: termName, folder, argv }, isAlt);
   }
 
   /** Shell terminal opening with shell check and focus reuse (DM-81..83) */
@@ -2791,12 +2834,7 @@ export default class DockerManager extends View {
 
       const argv = buildContainerShellArgs(containerId, "auto");
       const folder = ctx.cwd || activeSpace?.folder || "/";
-      run("terminal.open", {
-        name: termName,
-        folder,
-        place: isAlt ? "down" : "tab",
-        argv,
-      });
+      this.openActionTerminal({ name: termName, folder, argv }, isAlt);
     });
   }
 
@@ -5349,7 +5387,7 @@ export default class DockerManager extends View {
                       .hover((s) => s.bg(toColor(t.hover)))
                       .on_click((_e, _cx) => {
                         const name = p?.inspect?.name || targetId;
-                        run("terminal.open", { name: `pull: ${name}`, argv: ["docker", "pull", name] });
+                        this.openActionTerminal({ name: `pull: ${name}`, argv: ["docker", "pull", name] });
                       })
                       .child(div().text_size(11).text_color(toColor(t.foreground)).child("Pull again"))
                   )
@@ -5369,7 +5407,7 @@ export default class DockerManager extends View {
                       .gap(4)
                       .hover((s) => s.bg(toColor(t.hover)))
                       .on_click((_e, _cx) => {
-                        run("terminal.open", {
+                        this.openActionTerminal({
                           name: `browse: ${targetId}`,
                           argv: buildVolumeBrowseArgs(targetId),
                         });

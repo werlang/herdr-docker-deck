@@ -206,7 +206,7 @@ Menus are in-panel overlays clamped to the panel bounds, closed by any outside p
 |---|---|
 | DM-80 | **Logs** opens a Herdr terminal via `terminal.open` named `logs: <service or container>` running `docker logs -f --tail 500 <id>` (or `docker compose <target> logs -f --tail 500 <svc>` for a service, so replicas are interleaved and recreated containers keep streaming). |
 | DM-81 | **Shell** opens a terminal named `sh: <service or container>` running `docker exec -it <id> sh -c 'command -v bash >/dev/null 2>&1 && exec bash || exec sh'`. A setting chooses `auto` (bash, else sh — default), `sh`, `bash`, or a custom command. Containers without any shell show a toast instead of a dead terminal. |
-| DM-82 | Placement: a new tab in the active space by default; holding `Alt` while choosing the item opens it as a split **down** of the focused pane. If a terminal for the same target is already open in this space, it is focused instead of duplicated. |
+| DM-82 | Placement: a new tab in the active space by default; holding `Alt` while choosing the item opens it as a split **down** of the focused pane. When the focused terminal is displayed by the `file-editor` right-hand tab group, the new terminal opens as a tab **in that group** instead (no main-tab switch; `Alt`'s split intent does not apply to the group's terminal stack). If a terminal for the same target is already open in this space, it is focused instead of duplicated. |
 | DM-83 | Terminals open in the space's machine, so remote spaces get remote logs/shells. |
 
 ### 7.6 Confirmations and safety

@@ -216,6 +216,59 @@ export function resolveDockerContext({ props, spaces = [], panes = [], terminals
   return { cwd, on: machine, machine };
 }
 
+/** Layout id of the file-editor right-hand tab group (INTEGRATION §4). */
+export const RIGHT_GROUP_ID = "right-tab-group";
+/** Layout id of the file-editor block that hosts that group. */
+export const RIGHT_GROUP_EDITOR_ID = "file-editor-group";
+/** Layout id of the stack that displays the group's terminal tabs. */
+export const RIGHT_GROUP_TERMINALS_ID = "right-group-terminals";
+
+/**
+ * Finds a layout node by id, refusing anything under a hidden ancestor.
+ * `layout()` keeps the saved `hidden` flags; a visible child of a hidden parent
+ * is still invisible, so a tab opened there would never reach the person.
+ *
+ * @param {object | null | undefined} node
+ * @param {string} id
+ * @returns {object | null}
+ */
+function findShownLayoutNode(node, id) {
+  if (!node || typeof node !== "object" || node.hidden === true) return null;
+  if (node.id === id) return node;
+  for (const child of node.children ?? []) {
+    const found = findShownLayoutNode(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+
+/**
+ * Whether the keyboard is on a terminal displayed by the file-editor
+ * right-hand tab group.
+ *
+ * When a layout terminal block holds the keyboard, `focused()` reports
+ * `pane: null` plus the block's terminal; a model pane reports `pane`. Clicking
+ * the Docker panel focuses the mod's own handle, not a model pane, so this
+ * stays true while the person uses the panel. New terminals then belong to
+ * that group instead of a tab in the main strip. The group is optional:
+ * without the `right-tab-group`/`right-group-terminals` layout (or the
+ * `file-editor` host in its grouped mode), this is always false.
+ *
+ * @param {{ layout?: object | null, focused?: object | null }} params
+ * @returns {boolean}
+ */
+export function rightGroupHasFocus({ layout, focused } = {}) {
+  const group = findShownLayoutNode(layout, RIGHT_GROUP_ID);
+  if (!group) return false;
+  const editor = findShownLayoutNode(group, RIGHT_GROUP_EDITOR_ID);
+  if (editor?.content?.mod !== "file-editor" || editor.content.props?.group !== true) return false;
+  const stack = findShownLayoutNode(group, RIGHT_GROUP_TERMINALS_ID);
+  if (!stack) return false;
+  const f = focused || null;
+  if (!f || f.pane !== null || typeof f.terminal !== "string" || !f.terminal) return false;
+  return (stack.children ?? []).some((child) => child?.content?.terminal === f.terminal);
+}
+
 /**
  * Builds `file-editor` tab props for a file that lives on the space's machine.
  *

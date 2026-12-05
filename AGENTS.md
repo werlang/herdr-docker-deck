@@ -30,6 +30,7 @@ The script copies `mods/docker-manager` to `~/.config/herdr-app/mods/docker-mana
    - Docks in the right-hand `panel-body` stack (`"id": "docker"`) toggled by the top **Docker** button in `tabs-ref` (alongside **Files** and **Changes**), or opens in any split pane.
    - Sections: **Containers** (grouped by Compose Project → Service → Container, plus **Dockerfiles** and **Standalone**), **Images**, **Volumes**, **Networks**, and **System** (disk usage, size check, granular prune).
    - Right-clicking any project, service, container, Dockerfile, image, volume, or network opens `#docker-context-menu` with lifecycle actions (`Up`, `Down`, `Start`, `Stop`, `Restart`, `Rebuild`, `Recreate`, `Remove`), **Logs** (`docker compose logs -f` / `docker logs -f` in a Herdr terminal), and **Shell** (`docker exec -it ... sh/bash` in a Herdr terminal).
+   - Every terminal-opening action goes through `openActionTerminal()`: when `file-editor`'s right-hand `right-tab-group` holds the keyboard, the request goes through `shared("tabs.rightGroupRequests")` and opens there; otherwise it opens a main-strip tab (or an `Alt` split down).
    - Selecting a service or container opens a collapsible bottom **Inspector Drawer** showing project, service, image, health, published ports (clickable to open in browser), volumes/mounts, networks, and compose config paths.
 
 2. **Inspector Tab Mode (`Boolean(props().inspect)`)**:

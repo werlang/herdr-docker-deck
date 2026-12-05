@@ -50,6 +50,7 @@ import {
   getContainerMenuItems,
   buildConfirmationSpec,
   findExistingActionTerminal,
+  rightGroupHasFocus,
   clampMenuPosition,
   resolveDockerMenuPosition,
   groupDiscoveredComposeFiles,
@@ -1695,5 +1696,108 @@ test("buildFileEditorTabProps: drops a folder that does not contain the file", (
   assert.deepEqual(
     buildFileEditorTabProps("/srv/other/compose.yaml", { folder: "/srv/app", on: "rpi5" }),
     { file: "/srv/other/compose.yaml", on: "rpi5" }
+  );
+});
+
+/** A layout with file-editor's right-hand tab group, as the personal layout wires it. */
+function layoutWithRightGroup({ groupHidden = false, stackHidden = false, host = true } = {}) {
+  return {
+    id: "root",
+    type: "row",
+    children: [
+      {
+        id: "agent-group",
+        type: "column",
+        children: [
+          { id: "tabs", type: "block" },
+          { id: "main", type: "block", content: { tab: "active" } },
+        ],
+      },
+      {
+        id: "right-tab-group",
+        type: "column",
+        hidden: groupHidden,
+        children: [
+          {
+            id: "file-editor-group",
+            type: "block",
+            content: host ? { mod: "file-editor", props: { group: true } } : { mod: "file-editor" },
+          },
+          {
+            id: "right-group-terminals",
+            type: "stack",
+            active: "right-group-terminals:2",
+            hidden: stackHidden,
+            children: [
+              { id: "right-group-terminals:1", type: "block", content: { terminal: "t-logs" } },
+              { id: "right-group-terminals:2", type: "block", content: { terminal: "t-shell" } },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+}
+
+test("rightGroupHasFocus: a terminal block in the right group owns the keyboard", () => {
+  assert.equal(
+    rightGroupHasFocus({
+      layout: layoutWithRightGroup(),
+      focused: { space: "sp1", tab: "t-main", pane: null, terminal: "t-shell" },
+    }),
+    true
+  );
+  assert.equal(
+    rightGroupHasFocus({
+      layout: layoutWithRightGroup(),
+      focused: { space: "sp1", tab: "t-main", pane: null, terminal: "t-logs" },
+    }),
+    true
+  );
+});
+
+test("rightGroupHasFocus: the main strip and mod panes keep terminal actions in the main group", () => {
+  const layout = layoutWithRightGroup();
+  // A model pane (terminal or Docker panel) reports `pane`, even if its terminal
+  // also appears in the stack.
+  assert.equal(
+    rightGroupHasFocus({ layout, focused: { pane: "p-main", terminal: "t-shell" } }),
+    false
+  );
+  assert.equal(
+    rightGroupHasFocus({ layout, focused: { pane: null, terminal: "t-elsewhere" } }),
+    false
+  );
+  assert.equal(rightGroupHasFocus({ layout, focused: null }), false);
+});
+
+test("rightGroupHasFocus: a hidden group or stack cannot take new terminals", () => {
+  const focused = { pane: null, terminal: "t-shell" };
+  assert.equal(
+    rightGroupHasFocus({ layout: layoutWithRightGroup({ groupHidden: true }), focused }),
+    false
+  );
+  assert.equal(
+    rightGroupHasFocus({ layout: layoutWithRightGroup({ stackHidden: true }), focused }),
+    false
+  );
+});
+
+test("rightGroupHasFocus: needs file-editor's grouped mode as the host", () => {
+  const focused = { pane: null, terminal: "t-shell" };
+  assert.equal(
+    rightGroupHasFocus({ layout: layoutWithRightGroup({ host: false }), focused }),
+    false
+  );
+  assert.equal(
+    rightGroupHasFocus({
+      layout: {
+        id: "root",
+        type: "row",
+        children: [{ id: "main", type: "block", content: { tab: "active" } }],
+      },
+      focused,
+    }),
+    false
   );
 });

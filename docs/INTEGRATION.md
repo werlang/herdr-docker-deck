@@ -1,6 +1,6 @@
 # docker-manager — Cross-Mod & Layout Integration Spec
 
-Status: **partially implemented** — §1 layout wiring and the §2 `tabs-ref` **Docker** button are implemented (button left of **Files**); the §3 `file-editor` header actions remain specified, not implemented.
+Status: **partially implemented** — §1 layout wiring, the §2 `tabs-ref` **Docker** button (left of **Files**), and the §4 right-group terminal placement are implemented; the §3 `file-editor` header actions remain specified, not implemented.
 
 Following Herdr's mod independence rule, `docker-manager`, `tabs-ref`, and `file-editor` live in separate repositories and remain independently installable. Neither `tabs-ref` nor `file-editor` imports code or assets from `docker-manager`; instead, they detect `mods/docker-manager/mod.json` at runtime, keep their own local SVG icons, and coordinate through layout commands and `shared()` keys.
 
@@ -167,3 +167,18 @@ run("layout.show", { id: "panel" });
 ```
 
 `docker-manager` watches `shared("docker-manager.request")` in `render()` / poll loop, consumes any request with `ts > this.lastHandledRequestTs`, switches to the `Containers` section, expands and selects the project or Dockerfile matching `file`, and (when `action === "build-run"`) opens the Build & Run modal prefilled for that Dockerfile.
+
+---
+
+## 4. Right-Hand Tab Group Terminal Placement (`DM-82`)
+
+`file-editor`'s optional right-hand group (`right-tab-group` with a `file-editor-group` block in `props.group: true` mode and a `right-group-terminals` stack) accepts terminal tabs through the runtime contract `shared("tabs.rightGroupRequests")`. `new-menu-plus` already uses it for **New tab in this group**.
+
+`docker-manager` uses the same queue for **every terminal-opening action** (Logs, Shell, Run, Build, Pull, Browse, Backup/Restore volume, Rebuild & replace) when that group is where the person is working:
+
+1. `rightGroupHasFocus({ layout: layout(), focused: focused() })` (`docker-logic.js`) returns true only when the focused layout block is a terminal displayed by `right-group-terminals`, the `right-tab-group` and the stack are visible, and the host block is `file-editor` in grouped mode.
+2. `openActionTerminal()` appends `{ name, argv, folder?, space? }` to `shared("tabs.rightGroupRequests")`. It never imports or writes `file-editor` code; the request is the whole contract.
+3. `file-editor` creates the backing tab with `focus: false`, renames it, and shows it in the group. The shown main tab stays selected.
+4. If the group host is absent (or the path is hidden), the helper falls back to `terminal.open` with `place: "tab"` (or `"down"` with `Alt`), exactly as before.
+
+Because clicking a Docker panel button focuses the mod's own handle without changing Herdr's focused pane/terminal, `focused()` still reports the right-group terminal while the action runs. A focused model pane (the main tab) keeps the action in the main strip.

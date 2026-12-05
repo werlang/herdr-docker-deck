@@ -124,6 +124,23 @@ test("mod-safety: menu icon names carry the .svg extension the renderer expects"
   assert.deepEqual(bare, [], `menu items whose icon lacks .svg (renders a blank icon): ${bare.join(", ")}`);
 });
 
+test("mod-safety: terminal-opening actions go through openActionTerminal", () => {
+  // Reported bug: Logs/Shell always opened a main-strip tab even when
+  // file-editor's right-hand group had the keyboard. Only the routing helper may
+  // call terminal.open, so a new action cannot bypass the group.
+  const main = fs.readFileSync(mainPath, "utf8");
+  const direct = [...main.matchAll(/run\(\s*["']terminal\.open["']/g)].length;
+  assert.equal(
+    direct,
+    1,
+    "exactly one terminal.open call belongs to openActionTerminal(); route new terminals through it so the focused right group is honored"
+  );
+  assert.ok(
+    (main.match(/this\.openActionTerminal\(/g) ?? []).length >= 10,
+    "Logs, Shell, Run, Build, Pull, Browse and volume actions must use openActionTerminal()"
+  );
+});
+
 test("mod-safety: every file-editor tab carries the space's machine", () => {
   // Reported bug: "Open Compose File" on an SSH space passed the remote path
   // without props().on, so file-editor read that path on this computer.

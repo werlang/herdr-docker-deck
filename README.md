@@ -18,7 +18,7 @@ A native GPUI **Docker & Compose Manager** mod for Herdr, inspired by Microsoft'
   - Right-click any Compose project or individual service to run **Up**, **Up (build)**, **Start**, **Stop**, **Restart**, **Rebuild** (`up -d --build --force-recreate --no-deps <service>`), **Recreate**, **Pull**, **Down**, or **Remove**.
   - Build and run plain `Dockerfile`s with remembered tags, port mappings, and one-click **Rebuild & replace**.
 - **One-Click Logs & Shell Terminals**:
-  - Open streaming `docker compose logs -f` or `docker logs -f` in a dedicated Herdr terminal tab (or `Alt`-click to split down).
+  - Open streaming `docker compose logs -f` or `docker logs -f` in a dedicated Herdr terminal tab (or `Alt`-click to split down). When the focused terminal belongs to `file-editor`'s right-hand tab group, the new terminal opens in that group instead, leaving the main tab shown.
   - Attach an interactive shell (`docker exec -it <container> bash/sh`) directly from the right-click menu.
 - **Quick Inspector Drawer & Full Inspector Tabs**:
   - Click any service or container to inspect its project, name, image, health status, clickable host ports, volume mounts, networks, and dependencies in a bottom drawer.
