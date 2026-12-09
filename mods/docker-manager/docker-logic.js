@@ -1058,8 +1058,27 @@ export function buildContainerTree({
         Boolean(projData.discoveredConfig && isPathInside(resolvedSpaceRoot, projData.discoveredConfig.filePath));
     }
 
-    // Scope filtering (DM-36)
-    if (scope === "space" && !inSpace) {
+    // Scope filtering (DM-36): "This space" means the current project folder
+    // itself, not anything nested under the space root. A space opened on a
+    // parent folder holding several sibling projects (each with its own
+    // compose variants) otherwise listed every sibling — including ones
+    // deleted since — as belonging to this space. `inSpace` above still
+    // drives the "this space" badge under the All scope.
+    let inCurrentFolder = false;
+    if (resolvedSpaceRoot) {
+      const dirname = (p) => {
+        const idx = p.lastIndexOf("/");
+        return idx > 0 ? p.slice(0, idx) : idx === 0 ? "/" : p;
+      };
+      inCurrentFolder =
+        workingDirsList.some((dir) => dir === resolvedSpaceRoot) ||
+        projData.configFiles.some((f) => dirname(f) === resolvedSpaceRoot) ||
+        Boolean(
+          projData.discoveredConfig &&
+            resolvePath(projData.discoveredConfig.folder) === resolvedSpaceRoot
+        );
+    }
+    if (scope === "space" && !inCurrentFolder) {
       continue;
     }
 

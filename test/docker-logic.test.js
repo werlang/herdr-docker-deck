@@ -674,6 +674,44 @@ test("buildContainerTree: scope 'space' filters out projects outside spaceRoot",
   assert.equal(spaceProjs[0].name, "kuma");
 });
 
+test("buildContainerTree: scope 'space' shows only projects in the current folder, not nested siblings (DM-36)", () => {
+  const discoveredCompose = [
+    {
+      project: "here",
+      filePath: "/work/current/compose.yaml",
+      files: ["/work/current/compose.yaml"],
+      folder: "/work/current",
+      config: { services: { web: { image: "here-web" } } },
+    },
+    {
+      project: "sibling",
+      filePath: "/work/current/sibling/compose.yaml",
+      files: ["/work/current/sibling/compose.yaml"],
+      folder: "/work/current/sibling",
+      config: { services: { web: { image: "sibling-web" } } },
+    },
+  ];
+  const items = buildContainerTree({
+    containers: [],
+    composeLs: [],
+    discoveredCompose,
+    scope: "space",
+    spaceRoot: "/work/current",
+  }).find((g) => g.id === "projects")?.items;
+  assert.deepEqual(items.map((p) => p.name), ["here"]);
+
+  // Under All, the sibling still appears and keeps its "this space" badge.
+  const allItems = buildContainerTree({
+    containers: [],
+    composeLs: [],
+    discoveredCompose,
+    scope: "all",
+    spaceRoot: "/work/current",
+  }).find((g) => g.id === "projects")?.items;
+  assert.equal(allItems.length, 2);
+  assert.equal(allItems.find((p) => p.name === "sibling").inSpace, true);
+});
+
 test("buildContainerTree: text filter matches container name, image, or project", () => {
   const groups = buildContainerTree({
     containers: containersRaw,

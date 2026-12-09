@@ -120,7 +120,7 @@ Inspiration: Microsoft's [vscode-containers](https://github.com/microsoft/vscode
 | ID | Requirement |
 |---|---|
 | DM-35 | **All** (default): every container on the machine, current-space projects first. |
-| DM-36 | **This space**: only projects/Dockerfiles discovered in the space root or whose container `working_dir`/`config_files`/`source` label is inside it; standalone containers are hidden. The choice persists in mod state. |
+| DM-36 | **This space**: only Compose projects located in the current project folder itself (compose folder / container `working_dir` / `config_files` directory equal to the space root — projects in nested sibling folders under a parent space root are excluded, as are stale projects whose folder no longer is the current one) and Dockerfiles inside the space root; standalone containers are hidden. Under **All**, projects nested anywhere under the space root still carry the "this space" badge. The choice persists in mod state. |
 | DM-37 | Compose paths are compared using resolved real paths. When the workspace is reached through a symlink (for example `/Documents/Workspaces -> /workspaces`), container-label paths and discovered paths still form one project row, and **This space** containment uses the same canonical form. |
 
 ---
