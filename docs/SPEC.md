@@ -46,7 +46,7 @@ Inspiration: Microsoft's [vscode-containers](https://github.com/microsoft/vscode
 
 | ID | Requirement |
 |---|---|
-| DM-01 | A **Docker** top button sits left of **Files** in the tab bar (`tabs-ref`) whenever the layout's `panel-body` stack has a `docker` child. Clicking it selects the `docker` child and shows the panel; clicking it again while active hides the panel (same toggle behaviour and per-space memory as Files/Changes). See INTEGRATION §1. |
+| DM-01 | A **Docker** top button sits last in the tab bar (`tabs-ref`), after **Files** and **Changes**, whenever the layout's `panel-body` stack has a `docker` child. Clicking it selects the `docker` child and shows the panel; clicking it again while active hides the panel (same toggle behaviour and per-space memory as Files/Changes). See INTEGRATION §1. |
 | DM-02 | The panel remembers its last section and scroll per space, like the other panel children. |
 | DM-03 | `herdr-app do pane.split --direction right --mod docker-manager` opens the same panel in a split pane. |
 | DM-04 | Compose files and Dockerfiles opened in `file-editor` get a Docker action group in their tab header (§8). |

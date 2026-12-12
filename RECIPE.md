@@ -6,7 +6,7 @@ A native Docker & Compose deck for Herdr: inspect and operate Compose projects, 
 
 ## What you see
 
-- **Top bar button** (`tabs-ref`): a **Docker** toggle button left of **Files** that opens or hides the `docker` slot in the right-hand panel.
+- **Top bar button** (`tabs-ref`): a **Docker** toggle button last, after **Files** and **Changes**, that opens or hides the `docker` slot in the right-hand panel.
 - **Panel toolbar** (`38px`, `t.chrome`): live Docker engine status dot + version, **This space / All** scope switcher, a refresh button whose icon spins while refreshing, and `⋯` hygiene menu.
 - **Section strip** (`32px`): **Containers**, **Images**, **Volumes**, **Networks**, and **System**, plus an instant filter bar.
 - **Containers tree**:
@@ -72,5 +72,5 @@ A native Docker & Compose deck for Herdr: inspect and operate Compose projects, 
 
 ## Not in this repository yet
 
-The compose/Dockerfile header actions in `file-editor` still live in a sibling mod. `docs/INTEGRATION.md` specifies them; each integration is a separate change so every mod stays publishable alone. The **Docker** button in `tabs-ref` is implemented in `herdr-tab-actions` and appears left of **Files** when the layout has the `docker` block.
+The compose/Dockerfile header actions in `file-editor` still live in a sibling mod. `docs/INTEGRATION.md` specifies them; each integration is a separate change so every mod stays publishable alone. The **Docker** button in `tabs-ref` is implemented in `herdr-tab-actions` and appears last, after **Files** and **Changes**, when the layout has the `docker` block.
 

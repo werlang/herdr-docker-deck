@@ -1,6 +1,6 @@
 # docker-manager — Cross-Mod & Layout Integration Spec
 
-Status: **partially implemented** — §1 layout wiring, the §2 `tabs-ref` **Docker** button (left of **Files**), and the §4 right-group terminal placement are implemented; the §3 `file-editor` header actions remain specified, not implemented.
+Status: **partially implemented** — §1 layout wiring, the §2 `tabs-ref` **Docker** button (last, after **Files** and **Changes**), and the §4 right-group terminal placement are implemented; the §3 `file-editor` header actions remain specified, not implemented.
 
 Following Herdr's mod independence rule, `docker-manager`, `tabs-ref`, and `file-editor` live in separate repositories and remain independently installable. Neither `tabs-ref` nor `file-editor` imports code or assets from `docker-manager`; instead, they detect `mods/docker-manager/mod.json` at runtime, keep their own local SVG icons, and coordinate through layout commands and `shared()` keys.
 
@@ -82,14 +82,14 @@ Add a **Docker** button next to **Files** and **Changes** in the top tab bar (`m
    - Store a self-contained tinted SVG at `herdr-tab-actions/mods/tabs-ref/docker.svg` (never reference `mods/docker-manager/...` so `tabs-ref` stays standalone).
 3. **Button Rendering**:
    ```js
-   .when(enabled.includes("docker") && dockerPanel, el =>
-     el.child(panelButton("docker", "Docker", "mods/tabs-ref/docker.svg"))
-   )
    .when(enabled.includes("files"), el =>
      el.child(panelButton("files", "Files", "mods/files/file.svg"))
    )
    .when(enabled.includes("changes"), el =>
      el.child(panelButton("changes", "Changes", "mods/changes/changes.svg"))
+   )
+   .when(enabled.includes("docker") && dockerPanel, el =>
+     el.child(panelButton("docker", "Docker", "mods/tabs-ref/docker.svg"))
    )
    ```
 4. **Per-Space Panel Memory**:
