@@ -5,6 +5,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  ENGINE_PROBE_MS,
+  needsEngineProbe,
   validateDockerIdentifier,
   classifyDockerFile,
   isSecretEnvKey,
@@ -1838,4 +1840,15 @@ test("rightGroupHasFocus: needs file-editor's grouped mode as the host", () => {
     }),
     false
   );
+});
+
+test("needsEngineProbe trusts a ready engine on the same machine for ENGINE_PROBE_MS", () => {
+  const base = { status: "ready", probedAt: 1_000, probedOn: null, on: null, now: 1_000 + ENGINE_PROBE_MS - 1 };
+  assert.equal(needsEngineProbe(base), false);
+  assert.equal(needsEngineProbe({ ...base, now: 1_000 + ENGINE_PROBE_MS }), true);
+  assert.equal(needsEngineProbe({ ...base, force: true }), true);
+  assert.equal(needsEngineProbe({ ...base, status: "unavailable" }), true);
+  assert.equal(needsEngineProbe({ ...base, status: "probing" }), true);
+  assert.equal(needsEngineProbe({ ...base, on: "rpi5" }), true);
+  assert.equal(needsEngineProbe({ ...base, probedAt: 0, now: 5 }), true);
 });

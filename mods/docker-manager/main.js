@@ -32,6 +32,7 @@ import {
   appHome,
 } from "herdr";
 import {
+  needsEngineProbe,
   resolveDockerContext,
   buildFileEditorTabProps,
   parseContainerLabels,
@@ -1277,9 +1278,20 @@ export default class DockerManager extends View {
       this.dataMachine = ctx.on; // the machine every engine list belongs to
     }
 
+    // `docker info` costs more than the lists, so a ready engine is only asked
+    // again every ENGINE_PROBE_MS, or when the person refreshes by hand.
+    const probe = needsEngineProbe({
+      status: this.engineStatus,
+      probedAt: this.engineProbedAt ?? 0,
+      probedOn: this.engineProbedOn,
+      on: ctx.on,
+      now: Date.now(),
+      force: Boolean(options.rescan),
+    });
+
     cx.spawn(async (cx) => {
       // 1. Probe Engine
-      try {
+      if (probe) try {
         const infoRes = await exec("docker", ["info", "--format", "{{json .}}"], {
           on: ctx.on,
           timeout: 4000,
@@ -1288,6 +1300,8 @@ export default class DockerManager extends View {
 
         if ((infoRes.code ?? infoRes.exitCode) === 0) {
           this.engineStatus = "ready";
+          this.engineProbedAt = Date.now();
+          this.engineProbedOn = ctx.on;
           try {
             const info = JSON.parse(infoRes.stdout.trim());
             this.engineVersion = info.ServerVersion ? `Docker ${info.ServerVersion}` : "Docker";
@@ -1325,6 +1339,9 @@ export default class DockerManager extends View {
         ]);
 
         if (seq !== this.refreshSeq) return;
+
+        // A failed list may mean the engine went away: ask `docker info` next time.
+        if ((ctrRes.code ?? ctrRes.exitCode) !== 0) this.engineProbedAt = 0;
 
         // Parse NDJSON containers
         if ((ctrRes.code ?? ctrRes.exitCode) === 0) {
@@ -1465,6 +1482,7 @@ export default class DockerManager extends View {
         cx.notify();
       } catch (err) {
         if (seq !== this.refreshSeq) return;
+        this.engineProbedAt = 0;
         this.refreshing = false;
         cx.notify();
       }

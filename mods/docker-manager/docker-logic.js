@@ -3615,3 +3615,18 @@ export function normalizeNetworkInspect(raw) {
     raw: target,
   };
 }
+
+/** How long a "ready" engine is trusted before `docker info` asks again. */
+export const ENGINE_PROBE_MS = 30_000;
+
+/**
+ * Whether a refresh should run `docker info` first. A ready engine on the same
+ * machine was probed recently enough; the list queries that follow fail on
+ * their own if it went away, and a manual refresh (`force`) always asks.
+ * A `probedAt` of 0 means "never probed" and always asks.
+ * @param {{status: string, probedAt: number, probedOn: string | null | undefined, on: string | null, now: number, force?: boolean}} state
+ */
+export function needsEngineProbe({ status, probedAt, probedOn, on, now, force = false }) {
+  if (force || !probedAt || status !== "ready" || probedOn !== on) return true;
+  return !(now - probedAt < ENGINE_PROBE_MS);
+}

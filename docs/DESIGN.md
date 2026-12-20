@@ -211,7 +211,7 @@ Volume clone and granular prune also use the hidden-terminal path, so their spin
 ## 5. Polling, Concurrency & GPUI Invariants
 
 1. **Visibility-Aware Polling**:
-   - The fast poll (`3s`) runs only when the Docker panel is actually shown (`!panel.hidden && body.active === "docker"`). While hidden in the stack, background polling pauses completely, and transitioning from hidden → visible triggers an immediate refresh. An inspector tab does **not** run the full list/workspace refresh on that timer; only an open Stats sub-view polls `docker stats`.
+   - The fast poll (`3s`) runs only when the Docker panel is actually shown (`!panel.hidden && body.active === "docker"`). While hidden in the stack, background polling pauses completely, and transitioning from hidden → visible triggers an immediate refresh. An inspector tab does **not** run the full list/workspace refresh on that timer; only an open Stats sub-view polls `docker stats`. Within that poll, `docker info` runs only when the engine is not known to be ready, the machine changed, the last probe is older than `ENGINE_PROBE_MS` (30 s), a list query failed, or the user pressed Refresh; the other polls go straight to the list queries.
 2. **Single-Flight Refresh Token**:
    - A `refreshSeq` counter guards async refreshes; if the space or machine switches mid-flight, stale responses are dropped.
 3. **Per-Target Busy State**:
