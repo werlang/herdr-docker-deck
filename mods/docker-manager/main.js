@@ -1255,8 +1255,11 @@ export default class DockerManager extends View {
   refresh(cx, options = {}) {
     const seq = ++this.refreshSeq;
     if (options.rescan) this.workspaceDirty = true;
-    this.refreshing = true;
-    cx.notify();
+    if (!options.silent || this.engineStatus === "loading") {
+      this.refreshing = true;
+      cx.notify();
+    }
+    const wasRefreshing = this.refreshing;
     const ctx = resolveDockerContext({
       props: props(),
       spaces: spaces(),
@@ -1320,8 +1323,24 @@ export default class DockerManager extends View {
         if (seq !== this.refreshSeq) return;
         this.engineStatus = "unavailable";
         this.engineError = err.message || "Failed to execute Docker CLI";
+        // The list results below are not in scope on this path, so the signature
+        // uses the last known state instead of referencing them.
+        const sig = [
+          this.engineStatus,
+          this.canonicalCwd,
+          this.activeSection,
+          this.containersRaw?.length ?? 0,
+          this.composeLsRaw?.length ?? 0,
+          this.imagesRaw?.length ?? 0,
+          this.volumesRaw?.length ?? 0,
+          this.networksRaw?.length ?? 0,
+          this.systemDfParsed?.totalBytes ?? "",
+        ].join("\0");
         this.refreshing = false;
-        cx.notify();
+        if (wasRefreshing || sig !== this._lastRefreshSig) {
+          this._lastRefreshSig = sig;
+          cx.notify();
+        }
         return;
       }
 
@@ -1478,13 +1497,41 @@ export default class DockerManager extends View {
           }
         }
 
+        const sig = [
+          this.engineStatus,
+          this.canonicalCwd,
+          this.activeSection,
+          ctrRes?.stdout ?? "",
+          compRes?.stdout ?? "",
+          this.imagesRaw?.length ?? 0,
+          this.volumesRaw?.length ?? 0,
+          this.networksRaw?.length ?? 0,
+          this.systemDfParsed?.totalBytes ?? "",
+        ].join("\0");
         this.refreshing = false;
-        cx.notify();
+        if (wasRefreshing || sig !== this._lastRefreshSig) {
+          this._lastRefreshSig = sig;
+          cx.notify();
+        }
       } catch (err) {
         if (seq !== this.refreshSeq) return;
         this.engineProbedAt = 0;
+        const sig = [
+          this.engineStatus,
+          this.canonicalCwd,
+          this.activeSection,
+          ctrRes?.stdout ?? "",
+          compRes?.stdout ?? "",
+          this.imagesRaw?.length ?? 0,
+          this.volumesRaw?.length ?? 0,
+          this.networksRaw?.length ?? 0,
+          this.systemDfParsed?.totalBytes ?? "",
+        ].join("\0");
         this.refreshing = false;
-        cx.notify();
+        if (wasRefreshing || sig !== this._lastRefreshSig) {
+          this._lastRefreshSig = sig;
+          cx.notify();
+        }
       }
     });
   }
