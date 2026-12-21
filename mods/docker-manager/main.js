@@ -30,6 +30,7 @@ import {
   watchFolder,
   readTextFile,
   appHome,
+  window,
 } from "herdr";
 import {
   needsEngineProbe,
@@ -208,7 +209,7 @@ export default class DockerManager extends View {
     // inspectLoading and the render-scoped context drops the spawn. `propsData` is not reliable
     // here (it can arrive empty), so poll props() and pick the target up when it is there.
     cx.timer.every(1000, (cx) => {
-      if (this.inspectData) return; // loaded: stop costing a tick per second (DESIGN §5.1)
+      if (this.inspectData || !window()?.visible) return; // loaded or hidden: stop costing a tick per second (DESIGN §5.1)
       this.ensureInspectorTarget(cx);
     });
     cx.spawn(async (cx) => {
@@ -285,11 +286,12 @@ export default class DockerManager extends View {
     // Cross-mod request tracking (DM-93, INTEGRATION §3.4)
     this.lastHandledRequestTs = 0;
 
-    // Visibility-aware timer: 3000ms polling (DESIGN §5.1)
-    cx.timer.every(3000, (cx) => this.poll(cx));
+    this.wasPanelVisible = this.isPanelVisible();
+    // Visibility-aware timer: 10000ms background polling
+    cx.timer.every(10000, (cx) => this.poll(cx));
 
-    // Initial probe and fast refresh
-    this.refresh(cx);
+    // Initial probe and fast refresh only when visible
+    if (this.wasPanelVisible) this.refresh(cx);
   }
 
   /**
@@ -341,6 +343,7 @@ export default class DockerManager extends View {
 
   /** Checks if this mod instance is currently visible on screen */
   isPanelVisible() {
+    if (window()?.visible === false) return false;
     const p = props();
     if (p?.inspect || p?.pane) return true;
 
@@ -366,17 +369,24 @@ export default class DockerManager extends View {
     return true;
   }
 
-  /** Polling handler called every 3 seconds */
+  /** Polling handler called every 10 seconds */
   poll(cx) {
-    if (!this.isPanelVisible()) return;
+    const vis = this.isPanelVisible();
+    if (!vis) {
+      this.wasPanelVisible = false;
+      return;
+    }
+    const justOpened = !this.wasPanelVisible;
+    this.wasPanelVisible = true;
 
     const p = props();
     // Reveal / build-run requests from other mods (file-editor, tabs-ref). This
     // mutates selection and notifies, so it runs here and never from render().
     if (!p?.inspect) this.checkCrossModRequest(cx);
     // An inspector tab already has its target; running the full list/workspace
-    // refresh there every 3s is pure load. Only the panel needs the sweep.
-    if (!p?.inspect) this.refresh(cx);
+    // refresh there is pure load. Only the panel needs the sweep, and background
+    // sweeps stay silent so they do not spin the toolbar icon every cycle.
+    if (!p?.inspect) this.refresh(cx, { silent: !justOpened });
 
     // In inspector tab mode, poll live stats if stats sub-view is open
     if (p?.inspect && this.inspectTabSubView === "stats") {
