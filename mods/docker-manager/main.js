@@ -61,6 +61,9 @@ import {
   buildContainerActionArgs,
   buildContainerActionArgsForMany,
   buildContainerRmArgs,
+  isMissingComposeFileError,
+  stripComposeFileArgs,
+  findRemainingContainerIds,
   getProjectMenuItems,
   getServiceMenuItems,
   getContainerMenuItems,
@@ -281,6 +284,7 @@ export default class DockerManager extends View {
     // Real paths are cached here so the tree compares one canonical form.
     this.pathAliases = new Map();
     this.pathAliasMisses = new Set();
+    this.missingPaths = new Set();
     this.canonicalCwd = null;
 
     // Cross-mod request tracking (DM-93, INTEGRATION §3.4)
@@ -322,6 +326,7 @@ export default class DockerManager extends View {
     this.pendingContextTarget = null;
     this.workspaceDirty = true;
     this.scannedKey = null;
+    this.missingPaths = new Set();
   }
 
   loadDockerfileRuns() {
@@ -423,6 +428,7 @@ export default class DockerManager extends View {
         scope: this.scope,
         filter: this.filterQuery,
         pathAliases: ctx.on === null ? this.pathAliases : null,
+        missingPaths: this.missingPaths,
       });
 
       const matched = matchDockerRequestTarget(req, tree);
@@ -1261,6 +1267,60 @@ export default class DockerManager extends View {
     return changed;
   }
 
+  /**
+   * Verifies which compose config files and working directories recorded on
+   * containers still exist on the target machine. Deleted files are stored in
+   * `this.missingPaths` so `buildContainerTree` omits `-f` / `--project-directory`
+   * and actions like `down` still work by project name instead of failing.
+   */
+  async checkProjectPathsExist(ctx) {
+    const aliases = ctx?.on === null ? this.pathAliases : null;
+    const resolve = (p) => canonicalPath(p, aliases);
+    const paths = new Set();
+    const addPath = (value) => {
+      if (typeof value === "string" && value.startsWith("/") && !value.includes("\n")) {
+        paths.add(resolve(value));
+      }
+    };
+
+    for (const container of this.containersRaw || []) {
+      const labels =
+        typeof container.Labels === "string" ? parseContainerLabels(container.Labels) : container.Labels || {};
+      addPath(labels["com.docker.compose.project.working_dir"]);
+      const files = labels["com.docker.compose.project.config_files"];
+      if (typeof files === "string") files.split(",").forEach(addPath);
+    }
+    for (const item of this.composeLsRaw || []) {
+      const files = item.ConfigFiles || item.configFiles || "";
+      if (typeof files === "string") files.split(",").forEach(addPath);
+    }
+
+    const candidates = [...paths];
+    if (candidates.length === 0) {
+      this.missingPaths = new Set();
+      return;
+    }
+
+    try {
+      const res = await exec(
+        "sh",
+        ["-c", 'for p in "$@"; do [ -e "$p" ] && printf "%s\\n" "$p"; done', "_", ...candidates],
+        { on: ctx?.on ?? null, timeout: 3000 }
+      );
+      if ((res.code ?? res.exitCode) === 0) {
+        const existing = new Set(
+          (res.stdout || "")
+            .split("\n")
+            .map((line) => line.trim())
+            .filter(Boolean)
+        );
+        this.missingPaths = new Set(candidates.filter((p) => !existing.has(p)));
+      }
+    } catch {
+      // Fail open on transient errors so valid projects are not marked missing.
+    }
+  }
+
   /** Fast status refresh (DM-15, DESIGN §4.1) */
   refresh(cx, options = {}) {
     const seq = ++this.refreshSeq;
@@ -1400,6 +1460,10 @@ export default class DockerManager extends View {
 
         // Resolve symlinked label/scan paths before the tree is built.
         await this.resolvePathAliases(ctx);
+        if (seq !== this.refreshSeq) return;
+
+        // Check whether recorded compose files / working dirs still exist on disk.
+        await this.checkProjectPathsExist(ctx);
         if (seq !== this.refreshSeq) return;
 
         // Fetch section-specific resources (P4)
@@ -1869,18 +1933,46 @@ export default class DockerManager extends View {
         configFiles: rowData.configFiles || [],
       };
       const key = `proj:${rowData.name}`;
-      const projCtx = { ...ctx, cwd: projTarget.workingDir || ctx.cwd };
+      const projCtx = {
+        ...ctx,
+        cwd: projTarget.configFiles.length > 0 ? projTarget.workingDir || ctx.cwd : "/",
+      };
+      const projectContainerIds = (rowData.services || [])
+        .flatMap((svc) => svc.containers || [])
+        .map((c) => c.id)
+        .filter(Boolean);
+
+      const noComposeFiles = projTarget.configFiles.length === 0;
+      const canActOnContainersDirectly = noComposeFiles && !rowData.external && projectContainerIds.length > 0;
 
       if (actionId === "up") {
         this.runDockerCmd(key, `Starting project ${rowData.name}`, buildComposeUpArgs(projTarget), projCtx, cx);
       } else if (actionId === "up-build") {
         this.runDockerCmd(key, `Rebuilding project ${rowData.name}`, buildComposeUpArgs(projTarget, { build: true }), projCtx, cx);
       } else if (actionId === "start") {
-        this.runDockerCmd(key, `Starting project ${rowData.name}`, buildComposeStartArgs(projTarget), projCtx, cx);
+        this.runDockerCmd(
+          key,
+          `Starting project ${rowData.name}`,
+          canActOnContainersDirectly ? buildContainerActionArgsForMany("start", projectContainerIds) : buildComposeStartArgs(projTarget),
+          projCtx,
+          cx
+        );
       } else if (actionId === "stop") {
-        this.runDockerCmd(key, `Stopping project ${rowData.name}`, buildComposeStopArgs(projTarget), projCtx, cx);
+        this.runDockerCmd(
+          key,
+          `Stopping project ${rowData.name}`,
+          canActOnContainersDirectly ? buildContainerActionArgsForMany("stop", projectContainerIds) : buildComposeStopArgs(projTarget),
+          projCtx,
+          cx
+        );
       } else if (actionId === "restart") {
-        this.runDockerCmd(key, `Restarting project ${rowData.name}`, buildComposeRestartArgs(projTarget), projCtx, cx);
+        this.runDockerCmd(
+          key,
+          `Restarting project ${rowData.name}`,
+          canActOnContainersDirectly ? buildContainerActionArgsForMany("restart", projectContainerIds) : buildComposeRestartArgs(projTarget),
+          projCtx,
+          cx
+        );
       } else if (actionId === "pull") {
         this.runDockerCmd(key, `Pulling images for ${rowData.name}`, buildComposePullArgs(projTarget), projCtx, cx);
       } else if (actionId === "build") {
@@ -1913,9 +2005,18 @@ export default class DockerManager extends View {
           }
         }
       } else if (actionId === "down") {
-        this.runDockerCmd(key, `Stopping project ${rowData.name}`, buildComposeDownArgs(projTarget), projCtx, cx);
+        this.runDockerCmd(key, `Stopping project ${rowData.name}`, buildComposeDownArgs(projTarget), projCtx, cx, {
+          fallbackContainerIds: projectContainerIds,
+        });
       } else if (actionId === "down-volumes") {
-        this.runDockerCmd(key, `Removing project & volumes ${rowData.name}`, buildComposeDownArgs(projTarget, { volumes: true }), projCtx, cx);
+        this.runDockerCmd(
+          key,
+          `Removing project & volumes ${rowData.name}`,
+          buildComposeDownArgs(projTarget, { volumes: true }),
+          projCtx,
+          cx,
+          { fallbackContainerIds: projectContainerIds }
+        );
       }
       return;
     }
@@ -1930,15 +2031,19 @@ export default class DockerManager extends View {
       const orphan = Boolean(rowData.orphan);
       const containerIds = (rowData.containers || []).map((c) => c.id).filter(Boolean);
       const containerId = containerIds[0];
-      const svcCtx = { ...ctx, cwd: projTarget.workingDir || ctx.cwd };
+      const svcCtx = {
+        ...ctx,
+        cwd: projTarget.configFiles.length > 0 ? projTarget.workingDir || ctx.cwd : "/",
+      };
+
+      const actOnContainers = (orphan || projTarget.configFiles.length === 0) && containerIds.length > 0;
 
       if (actionId === "start" || actionId === "stop" || actionId === "restart") {
-        if (orphan) {
-          if (containerIds.length === 0) return;
+        if (actOnContainers) {
           const labels = { start: "Starting", stop: "Stopping", restart: "Restarting" };
           this.runDockerCmd(
             key,
-            `${labels[actionId]} orphan ${rowData.name}`,
+            `${labels[actionId]} ${orphan ? "orphan" : "service"} ${rowData.name}`,
             buildContainerActionArgsForMany(actionId, containerIds),
             svcCtx,
             cx
@@ -1963,12 +2068,12 @@ export default class DockerManager extends View {
           this.runDockerCmd(key, `Recreating service ${rowData.name}`, buildComposeRecreateArgs(projTarget, rowData.name), svcCtx, cx);
         }
       } else if (actionId === "logs") {
-        if (orphan && containerId) {
-          // `docker compose logs <service>` fails with "no such service" for a
-          // container left behind after a rename/removal; log the container.
-          const orphanContainer = (rowData.containers || []).find((c) => c.id === containerId);
+        if (actOnContainers && containerId) {
+          // `docker compose logs <service>` fails or returns nothing for orphan
+          // containers or containers without a compose config; log the container.
+          const targetContainer = (rowData.containers || []).find((c) => c.id === containerId);
           this.openLogs(
-            { kind: "container", id: containerId, name: orphanContainer?.name || rowData.name },
+            { kind: "container", id: containerId, name: targetContainer?.name || rowData.name },
             isAlt
           );
         } else {
@@ -2023,17 +2128,18 @@ export default class DockerManager extends View {
       } else if (actionId === "copy-id") {
         this.copyValue(containerId, "Container ID", cx);
       } else if (actionId === "remove") {
-        if (orphan) {
-          if (containerIds.length === 0) return;
+        if (actOnContainers) {
           this.runDockerCmd(
             key,
-            `Removing orphan ${rowData.name}`,
+            `Removing ${orphan ? "orphan" : "service"} ${rowData.name}`,
             buildContainerRmArgs(containerIds, { force: true }),
             svcCtx,
             cx
           );
         } else {
-          this.runDockerCmd(key, `Removing service ${rowData.name}`, buildComposeRmArgs(projTarget, rowData.name), svcCtx, cx);
+          this.runDockerCmd(key, `Removing service ${rowData.name}`, buildComposeRmArgs(projTarget, rowData.name), svcCtx, cx, {
+            fallbackContainerIds: containerIds,
+          });
         }
       }
       return;
@@ -2555,7 +2661,7 @@ export default class DockerManager extends View {
   }
 
   /** Runs docker CLI argv in a hidden terminal, with notifications through the toast mod (DM-16). */
-  runDockerCmd(targetKey, actionLabel, argv, ctx, cx) {
+  runDockerCmd(targetKey, actionLabel, argv, ctx, cx, options = {}) {
     const seq = ++this.actionSeq;
     this.busyTargets.set(targetKey, actionLabel);
     try {
@@ -2588,11 +2694,68 @@ export default class DockerManager extends View {
 
     cx.spawn(async (cx) => {
       let address = null;
+      const onStarted = (addr) => {
+        if (address && address !== addr) this.scheduleActionTerminalCleanup(address, cx);
+        address = addr;
+        this.openProgressToast(targetKey, actionLabel, seq, addr, toastTimeout);
+      };
       try {
-        const result = await this.executeDockerAction(dockerArgv, ctx, timeout, (addr) => {
-          address = addr;
-          this.openProgressToast(targetKey, actionLabel, seq, addr, toastTimeout);
-        });
+        let result = await this.executeDockerAction(dockerArgv, ctx, timeout, onStarted);
+
+        // If a compose file or working directory was deleted between refreshes,
+        // retry file-less lifecycle commands (`down`, `stop`, `start`, `restart`,
+        // `rm`) by project name from `/`.
+        if (result.code !== 0 && isMissingComposeFileError(result.output)) {
+          const retryArgv = stripComposeFileArgs(dockerArgv);
+          if (retryArgv) {
+            result = await this.executeDockerAction(retryArgv, { ...ctx, cwd: "/" }, timeout, onStarted);
+          }
+        }
+
+        // Fallback for `down` / `rm`: Docker Compose skips containers that lack
+        // `com.docker.compose.oneoff=False` / `config_files` (exiting 0 while
+        // leaving them running and the project network in use), or may refuse
+        // without a compose file. Verify whether any target containers remain
+        // and remove them directly, then let Compose clean up the project network.
+        const fallbackIds = Array.isArray(options?.fallbackContainerIds)
+          ? options.fallbackContainerIds.filter(Boolean)
+          : [];
+        const isComposeDown = dockerArgv[0] === "compose" && dockerArgv.includes("down");
+        const isComposeRm = dockerArgv[0] === "compose" && dockerArgv.includes("rm");
+        if (fallbackIds.length > 0 && (isComposeDown || isComposeRm)) {
+          let remainingIds = [];
+          if (result.code !== 0 && isMissingComposeFileError(result.output)) {
+            remainingIds = fallbackIds;
+          } else if (result.code === 0) {
+            try {
+              const psRes = await exec("docker", ["ps", "-a", "-q", "--no-trunc"], {
+                on: ctx?.on ?? null,
+                timeout: 5000,
+              });
+              if ((psRes.code ?? psRes.exitCode) === 0) {
+                remainingIds = findRemainingContainerIds(fallbackIds, psRes.stdout || "");
+              }
+            } catch {}
+          }
+
+          if (remainingIds.length > 0) {
+            const isDownVolumes = isComposeDown && dockerArgv.includes("-v");
+            const rmArgv = buildContainerRmArgs(remainingIds, {
+              force: true,
+              volumes: isDownVolumes,
+            }).slice(1);
+            result = await this.executeDockerAction(rmArgv, { ...ctx, cwd: "/" }, timeout, onStarted);
+
+            // Now that the leftover containers are removed, give Compose one
+            // quiet pass to clean up the project's network (e.g. <proj>_default).
+            if (result.code === 0 && isComposeDown) {
+              const cleanupArgv = stripComposeFileArgs(dockerArgv) || dockerArgv;
+              try {
+                await exec("docker", cleanupArgv, { cwd: "/", on: ctx?.on ?? null, timeout: 15000 });
+              } catch {}
+            }
+          }
+        }
 
         if (result.code !== 0) {
           const err = (result.output || "Command failed").trim();
@@ -2869,7 +3032,10 @@ export default class DockerManager extends View {
       argv = buildContainerLogsArgs(target.id, 500);
     }
 
-    const folder = projTarget?.workingDir || target.workingDirs?.[0] || activeSpace?.folder || "/";
+    const folder =
+      projTarget && (!projTarget.configFiles || projTarget.configFiles.length === 0)
+        ? "/"
+        : projTarget?.workingDir || target.workingDirs?.[0] || activeSpace?.folder || "/";
     this.openActionTerminal({ name: termName, folder, argv }, isAlt);
   }
 
@@ -3513,6 +3679,25 @@ export default class DockerManager extends View {
                     svg("mods/docker-manager/icons/warning.svg")
                       .size(13)
                       .text_color(toColor(t.blocked))
+                  )
+              )
+            )
+            .when(Boolean(p.missingConfigFiles), (el) =>
+              el.child(
+                h_flex()
+                  .items_center()
+                  .px(4)
+                  .py(1)
+                  .rounded(3)
+                  .bg(toColor(t.raised))
+                  .tooltip(
+                    "The Compose file recorded on these containers no longer exists. Start, Stop, Restart, Logs, and Down still work by project name."
+                  )
+                  .child(
+                    div()
+                      .text_size(9)
+                      .text_color(toColor(t.working))
+                      .child("no compose file")
                   )
               )
             )
@@ -6710,6 +6895,7 @@ export default class DockerManager extends View {
       scope: this.scope,
       filter: this.filterQuery,
       pathAliases: ctx.on === null ? this.pathAliases : null,
+      missingPaths: this.missingPaths,
     });
 
     const rows = this.flattenTree(tree);

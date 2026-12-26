@@ -31,6 +31,9 @@ import {
   buildContainerActionArgs,
   buildContainerActionArgsForMany,
   buildContainerRmArgs,
+  isMissingComposeFileError,
+  stripComposeFileArgs,
+  findRemainingContainerIds,
   buildVolumeInspectArgs,
   buildVolumeBrowseArgs,
   buildVolumeBackupArgs,
@@ -1851,4 +1854,191 @@ test("needsEngineProbe trusts a ready engine on the same machine for ENGINE_PROB
   assert.equal(needsEngineProbe({ ...base, status: "probing" }), true);
   assert.equal(needsEngineProbe({ ...base, on: "rpi5" }), true);
   assert.equal(needsEngineProbe({ ...base, probedAt: 0, now: 5 }), true);
+});
+
+test("buildContainerTree: drops missing compose files so down/stop/rm fall back to -p <project>", () => {
+  const containers = [
+    {
+      ID: "aaa111222333",
+      Names: "deleted_proj-web-1",
+      Image: "nginx:alpine",
+      State: "running",
+      Status: "Up 2 hours",
+      Labels:
+        "com.docker.compose.project=deleted_proj," +
+        "com.docker.compose.service=web," +
+        "com.docker.compose.container-number=1," +
+        "com.docker.compose.project.working_dir=/tmp/deleted_proj," +
+        "com.docker.compose.project.config_files=/tmp/deleted_proj/compose.yaml",
+    },
+  ];
+  const composeLs = [
+    {
+      Name: "deleted_proj",
+      Status: "running(1)",
+      ConfigFiles: "/tmp/deleted_proj/compose.yaml",
+    },
+  ];
+
+  const tree = buildContainerTree({
+    containers,
+    composeLs,
+    missingPaths: new Set(["/tmp/deleted_proj/compose.yaml", "/tmp/deleted_proj"]),
+  });
+
+  const projects = tree.find((g) => g.id === "projects")?.items || [];
+  assert.equal(projects.length, 1);
+  const proj = projects[0];
+  assert.equal(proj.name, "deleted_proj");
+  assert.equal(proj.missingConfigFiles, true);
+  assert.deepEqual(proj.configFiles, []);
+  assert.deepEqual(proj.workingDirs, []);
+
+  // Project menu disables file-dependent actions, keeps Down/Stop/Restart/Logs enabled
+  const projMenu = Object.fromEntries(getProjectMenuItems(proj).map((item) => [item.id, item]));
+  assert.equal(projMenu.up.enabled, false);
+  assert.equal(projMenu.up.disabledReason, "compose file not found");
+  assert.equal(projMenu.build.enabled, false);
+  assert.equal(projMenu.pull.enabled, false);
+  assert.equal(projMenu["open-compose"].enabled, false);
+  assert.equal(projMenu["reveal-folder"].enabled, false);
+  assert.equal(projMenu.down.enabled, true);
+  assert.equal(projMenu["down-volumes"].enabled, true);
+  assert.equal(projMenu.stop.enabled, true);
+  assert.equal(projMenu.restart.enabled, true);
+  assert.equal(projMenu.logs.enabled, true);
+
+  // Down argv omits -f and --project-directory
+  assert.deepEqual(
+    buildComposeDownArgs({ project: proj.project, configFiles: proj.configFiles, workingDir: proj.workingDirs[0] || null }),
+    ["compose", "-p", "deleted_proj", "down"]
+  );
+  assert.deepEqual(
+    buildComposeDownArgs({ project: proj.project, configFiles: proj.configFiles, workingDir: proj.workingDirs[0] || null }, { volumes: true }),
+    ["compose", "-p", "deleted_proj", "down", "-v"]
+  );
+
+  // Service menu also disables Up/Rebuild/Recreate and keeps Stop/Restart/Logs/Remove enabled
+  const svcMenu = Object.fromEntries(getServiceMenuItems(proj.services[0], proj).map((item) => [item.id, item]));
+  assert.equal(svcMenu.up.enabled, false);
+  assert.equal(svcMenu.rebuild.enabled, false);
+  assert.equal(svcMenu.recreate.enabled, false);
+  assert.equal(svcMenu.stop.enabled, true);
+  assert.equal(svcMenu.remove.enabled, true);
+});
+
+test("buildContainerTree: treats a multi-file compose stack as missing when any file is gone", () => {
+  const containers = [
+    {
+      ID: "bbb111222333",
+      Names: "overlay_proj-api-1",
+      Image: "node:22",
+      State: "exited",
+      Status: "Exited (0) 1 hour ago",
+      Labels:
+        "com.docker.compose.project=overlay_proj," +
+        "com.docker.compose.service=api," +
+        "com.docker.compose.project.working_dir=/srv/overlay_proj," +
+        "com.docker.compose.project.config_files=/srv/overlay_proj/compose.yaml,/srv/overlay_proj/compose.override.yaml",
+    },
+  ];
+  const tree = buildContainerTree({
+    containers,
+    missingPaths: new Set(["/srv/overlay_proj/compose.override.yaml"]),
+  });
+  const proj = tree.find((g) => g.id === "projects").items[0];
+  assert.equal(proj.missingConfigFiles, true);
+  assert.deepEqual(proj.configFiles, []);
+  // Folder still exists, so workingDirs keeps it for Reveal folder in Files
+  assert.deepEqual(proj.workingDirs, ["/srv/overlay_proj"]);
+});
+
+test("isMissingComposeFileError: matches missing file/dir errors and ignores unrelated failures", () => {
+  assert.equal(
+    isMissingComposeFileError('compose file "/tmp/foo/compose.yaml" is invalid: open /tmp/foo/compose.yaml: no such file or directory'),
+    true
+  );
+  assert.equal(isMissingComposeFileError("no configuration file provided: not found"), true);
+  assert.equal(isMissingComposeFileError("failed to chdir to /tmp/gone: No such file or directory"), true);
+  assert.equal(isMissingComposeFileError("stat /tmp/gone: does not exist"), true);
+  assert.equal(isMissingComposeFileError("Error response from daemon: port is already allocated"), false);
+  assert.equal(isMissingComposeFileError(""), false);
+});
+
+test("stripComposeFileArgs: removes -f and --project-directory for file-less subcommands only", () => {
+  assert.deepEqual(
+    stripComposeFileArgs([
+      "compose",
+      "-p",
+      "myproj",
+      "--project-directory",
+      "/tmp/gone",
+      "-f",
+      "/tmp/gone/compose.yaml",
+      "down",
+      "-v",
+    ]),
+    ["compose", "-p", "myproj", "down", "-v"]
+  );
+  assert.deepEqual(
+    stripComposeFileArgs(["compose", "-p", "myproj", "-f", "/a/compose.yaml", "-f", "/a/override.yaml", "rm", "-s", "-f", "web"]),
+    ["compose", "-p", "myproj", "rm", "-s", "-f", "web"]
+  );
+  assert.deepEqual(
+    stripComposeFileArgs(["compose", "-p", "myproj", "--project-directory=/tmp/gone", "--file=/tmp/gone/compose.yaml", "stop"]),
+    ["compose", "-p", "myproj", "stop"]
+  );
+  // Up/build/pull require a compose file and must not be retried without -f
+  assert.equal(
+    stripComposeFileArgs(["compose", "-p", "myproj", "-f", "/tmp/gone/compose.yaml", "up", "-d"]),
+    null
+  );
+  assert.equal(
+    stripComposeFileArgs(["compose", "-p", "myproj", "-f", "/tmp/gone/compose.yaml", "build"]),
+    null
+  );
+  // Already file-less: nothing to strip
+  assert.equal(stripComposeFileArgs(["compose", "-p", "myproj", "down"]), null);
+  assert.equal(stripComposeFileArgs(["rm", "-f", "abc123"]), null);
+});
+
+test("buildContainerRmArgs: supports volumes flag alongside force for down -v fallback", () => {
+  assert.deepEqual(buildContainerRmArgs(["c1", "c2"], { force: true, volumes: true }), [
+    "docker",
+    "rm",
+    "-f",
+    "-v",
+    "c1",
+    "c2",
+  ]);
+  assert.deepEqual(buildContainerRmArgs("c1", { force: true }), ["docker", "rm", "-f", "c1"]);
+});
+
+test("buildContainerTree: marks a running compose project with no config_files label as missingConfigFiles", () => {
+  const containers = [
+    {
+      ID: "cd2213af5c9d4c44980f2500aeeb3a95f405eb0b1c92fc13773a9fb61542fd10",
+      Names: "gladcode3-api-dev",
+      Image: "gladcode2-api:latest",
+      State: "running",
+      Status: "Up 20 hours",
+      Labels: "com.docker.compose.project=gladcode2,com.docker.compose.service=api,com.docker.compose.version=5.8.1",
+    },
+  ];
+  const tree = buildContainerTree({ containers, composeLs: [] });
+  const proj = tree.find((g) => g.id === "projects").items[0];
+  assert.equal(proj.name, "gladcode2");
+  assert.equal(proj.missingConfigFiles, true);
+  assert.deepEqual(proj.configFiles, []);
+});
+
+test("findRemainingContainerIds: identifies containers skipped by compose down", () => {
+  const fullId = "cd2213af5c9d4c44980f2500aeeb3a95f405eb0b1c92fc13773a9fb61542fd10";
+  const goneId = "1111111111111111111111111111111111111111111111111111111111111111";
+  const psOutput = `${fullId}\n9999999999999999999999999999999999999999999999999999999999999999\n`;
+
+  assert.deepEqual(findRemainingContainerIds([fullId, goneId], psOutput), [fullId]);
+  assert.deepEqual(findRemainingContainerIds(["cd2213af5c9d"], psOutput), ["cd2213af5c9d"]);
+  assert.deepEqual(findRemainingContainerIds([goneId], psOutput), []);
+  assert.deepEqual(findRemainingContainerIds([fullId], ""), []);
 });

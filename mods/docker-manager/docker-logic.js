@@ -458,7 +458,7 @@ export function buildContainerActionArgsForMany(action, containerIds = []) {
   return ["docker", action, ...containerIds];
 }
 
-export function buildContainerRmArgs(containerId, { force = false } = {}) {
+export function buildContainerRmArgs(containerId, { force = false, volumes = false } = {}) {
   const containerIds = Array.isArray(containerId) ? containerId : [containerId];
   if (containerIds.length === 0) {
     throw new Error("At least one container ID is required");
@@ -466,7 +466,102 @@ export function buildContainerRmArgs(containerId, { force = false } = {}) {
   for (const id of containerIds) {
     validateDockerIdentifier(id, "container ID");
   }
-  return ["docker", "rm", ...(force ? ["-f"] : []), ...containerIds];
+  return ["docker", "rm", ...(force ? ["-f"] : []), ...(volumes ? ["-v"] : []), ...containerIds];
+}
+
+const FILELESS_COMPOSE_SUBCOMMANDS = new Set(["down", "start", "stop", "restart", "rm", "logs"]);
+
+/**
+ * Checks whether a Docker Compose failure message indicates a missing compose
+ * file or missing working directory (e.g. project folder deleted on disk).
+ *
+ * @param {string} output
+ * @returns {boolean}
+ */
+export function isMissingComposeFileError(output) {
+  if (!output || typeof output !== "string") return false;
+  return (
+    /no such file or directory/i.test(output) ||
+    /cannot find the file/i.test(output) ||
+    /no configuration file provided/i.test(output) ||
+    /does not exist/i.test(output) ||
+    /(?:failed|unable) to chdir/i.test(output)
+  );
+}
+
+/**
+ * Strips `-f <file>` and `--project-directory <dir>` from a Compose argv array
+ * when the subcommand can run by project name alone (`down`, `start`, `stop`,
+ * `restart`, `rm`, `logs`). Returns `null` when the subcommand needs a compose
+ * file (`up`, `build`, `pull`) or when no file/directory flags were present.
+ *
+ * @param {string[]} dockerArgv - Arguments after `docker` (starting with `"compose"`).
+ * @returns {string[] | null}
+ */
+export function stripComposeFileArgs(dockerArgv) {
+  if (!Array.isArray(dockerArgv) || dockerArgv[0] !== "compose") return null;
+
+  const stripped = ["compose"];
+  let removedAny = false;
+  let subcommand = null;
+
+  for (let i = 1; i < dockerArgv.length; i++) {
+    const arg = dockerArgv[i];
+    if (subcommand === null) {
+      if (arg === "-f" || arg === "--file" || arg === "--project-directory") {
+        removedAny = true;
+        i++; // skip flag value
+        continue;
+      }
+      if (arg.startsWith("--file=") || arg.startsWith("--project-directory=")) {
+        removedAny = true;
+        continue;
+      }
+      if (arg === "-p" || arg === "--project-name" || arg === "--profile" || arg === "--env-file") {
+        stripped.push(arg);
+        if (i + 1 < dockerArgv.length) {
+          stripped.push(dockerArgv[++i]);
+        }
+        continue;
+      }
+      if (!arg.startsWith("-")) {
+        subcommand = arg;
+      }
+    }
+    stripped.push(arg);
+  }
+
+  if (!removedAny || !subcommand || !FILELESS_COMPOSE_SUBCOMMANDS.has(subcommand)) {
+    return null;
+  }
+  return stripped;
+}
+
+/**
+ * Returns the subset of `targetIds` that still appear in `docker ps -a -q --no-trunc`
+ * output. Used after `docker compose down` / `rm` to detect containers that Compose
+ * skipped (for example, containers carrying `com.docker.compose.project` without
+ * `com.docker.compose.oneoff=False` or `config_files`).
+ *
+ * @param {string[]} targetIds
+ * @param {string} psOutput
+ * @returns {string[]}
+ */
+export function findRemainingContainerIds(targetIds = [], psOutput = "") {
+  if (!Array.isArray(targetIds) || targetIds.length === 0 || typeof psOutput !== "string") {
+    return [];
+  }
+  const present = psOutput
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (present.length === 0) return [];
+  const presentSet = new Set(present);
+  return targetIds.filter((id) => {
+    if (!id || typeof id !== "string") return false;
+    if (presentSet.has(id)) return true;
+    return present.some((fullId) => fullId.startsWith(id) || id.startsWith(fullId));
+  });
 }
 
 export function buildVolumeInspectArgs(volumeName) {
@@ -862,10 +957,17 @@ export function buildContainerTree({
   scope = "all",
   filter = "",
   pathAliases = null,
+  missingPaths = null,
 } = {}) {
   const normFilter = (filter || "").trim().toLowerCase();
   const resolvePath = (path) => canonicalPath(path, pathAliases);
   const resolvedSpaceRoot = resolvePath(spaceRoot);
+  const isMissingPath = (path) => {
+    if (!path || !missingPaths) return false;
+    if (typeof missingPaths.has === "function") return missingPaths.has(path);
+    if (Array.isArray(missingPaths)) return missingPaths.includes(path);
+    return Boolean(missingPaths[path]);
+  };
 
   // Helper: check if a container matches filter query
   function containerMatchesFilter(c) {
@@ -1258,8 +1360,18 @@ export function buildContainerTree({
       aggregateColor = "working";
     }
 
+    // Drop compose files and working dirs that no longer exist on disk so
+    // lifecycle actions fall back to `-p <project>` instead of failing with
+    // `open <file>: no such file or directory` (SPEC DM-50..59, DESIGN §4.5).
+    const hasMissingConfigFiles =
+      projData.configFiles.length > 0 && projData.configFiles.some((f) => isMissingPath(f));
+    const effectiveConfigFiles = hasMissingConfigFiles ? [] : projData.configFiles;
+    const existingWorkingDirs = workingDirsList.filter((d) => !isMissingPath(d));
+    const missingConfigFiles =
+      hasMissingConfigFiles || (!isProjectNotCreated && effectiveConfigFiles.length === 0);
+
     // Basenames of compose files
-    const composeBasenames = projData.configFiles
+    const composeBasenames = effectiveConfigFiles
       .map((f) => f.split("/").pop())
       .filter(Boolean)
       .join(", ");
@@ -1270,12 +1382,13 @@ export function buildContainerTree({
       name: projName,
       project: projName,
       displayName: entry.displayName || projData.displayName || null,
-      primaryFile: entry.primaryFile || null,
+      primaryFile: hasMissingConfigFiles ? null : entry.primaryFile || null,
       runtime: entry.runtime,
       inSpace,
       mixedSources,
-      workingDirs: workingDirsList,
-      configFiles: projData.configFiles,
+      workingDirs: existingWorkingDirs,
+      configFiles: effectiveConfigFiles,
+      missingConfigFiles,
       composeBasenames,
       runningCount: runningContainersCount,
       totalCount: totalContainersCount,
